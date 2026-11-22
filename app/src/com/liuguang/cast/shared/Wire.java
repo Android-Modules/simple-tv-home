@@ -17,12 +17,15 @@ public final class Wire {
     public static final int PAIR_RETRY_LATER = 4;
     public static final int PAIR_DEVICE = 1, START_CAST = 2, GET_TV = 3, SEND_FILE = 4;
     public static final int GET_TV_WITH_ICONS = 5, GET_APP = 6, EXPORT_APP = 7;
+    // Older receivers read this same byte as a boolean and still accept remote control.
+    public static final int REMOTE_SWITCH_VIDEO = 1, REMOTE_PLAYBACK = 2;
     public static final int PREVIOUS_VIDEO = 1, NEXT_VIDEO = 2;
     public static final int AUDIO_PLAYING = 3, AUDIO_IDLE = 4;
     public static final int USE_AUDIO_CLOCK = 5;
     public static final int SUPPORTS_PICTURE_FILL = 6;
     public static final int SUPPORTS_PICTURE_SCALE = 7;
     public static final int SUPPORTS_LIVE_PICTURE_FILL = 8, PICTURE_FILL_ON = 9, PICTURE_FILL_OFF = 10;
+    public static final int TOGGLE_PLAYBACK = 11;
     public static final int PING = 0, AVC = 1, VIDEO = 2, PCM = 3, TIMED_PCM = 4;
     public static final int FILL_PICTURE = 5, SCALE_PICTURE = 6, FIT_PICTURE = 7;
     // Scale is sent as tenths, so 10 means 1.0×.

@@ -28,6 +28,7 @@ import java.security.GeneralSecurityException;
 import java.security.cert.X509Certificate;
 import java.util.Collections;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
@@ -56,11 +57,11 @@ final class TvServer implements AutoCloseable {
 
     record PairCode(String fingerprint, String digits, String qrSecret) {}
 
-    private record Playback(Socket socket, DataOutputStream commands, boolean remote, boolean legacy,
+    private record Playback(Socket socket, DataOutputStream commands, boolean remote, boolean playbackControl,
+                            boolean legacy,
                             AtomicInteger pendingPictureMode) {}
 
     private static final String TAG = "LiuguangTV";
-    private static final long REMOTE_INTERVAL_MS = 210;
     private static final long PAIR_PROMPT_INTERVAL_MS = 8000;
     private static final int PAIR_ATTEMPT_LIMIT = 5;
     private final Context context;
@@ -72,14 +73,14 @@ final class TvServer implements AutoCloseable {
     private final Semaphore upload = new Semaphore(1);
     private final Semaphore export = new Semaphore(1);
     private final ThreadPoolExecutor workers = executor(5, "tv-link");
-    private final ThreadPoolExecutor control = executor(1, "tv-remote");
+    private final ThreadPoolExecutor control = new ThreadPoolExecutor(0, 1, 20, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(4), r -> new Thread(r, "tv-remote"));
     private volatile Playback playback;
     private volatile boolean running = true;
     private String pin;
     private PairCode pairCode;
     private long lastPairPrompt = -PAIR_PROMPT_INTERVAL_MS;
     private int shortAttempts, qrFailures;
-    private volatile long lastControl;
 
     TvServer(Context context, Events events) throws IOException {
         this.context = context.getApplicationContext();
@@ -147,7 +148,7 @@ final class TvServer implements AutoCloseable {
                 }
                 if (magic == Wire.MAGIC) {
                     if (authenticateQr(readAscii(in, Pairing.SECRET_LENGTH)) != null) {
-                        cast(socket, tls, in, out, false, true);
+                        cast(socket, tls, in, out, 0, true);
                     } else reply(out, Wire.REJECT);
                     return;
                 }
@@ -162,7 +163,7 @@ final class TvServer implements AutoCloseable {
                     return;
                 }
                 switch (operation) {
-                    case Wire.START_CAST -> cast(socket, tls, in, out, in.readBoolean(), false);
+                    case Wire.START_CAST -> cast(socket, tls, in, out, in.readUnsignedByte(), false);
                     case Wire.GET_TV, Wire.GET_TV_WITH_ICONS -> {
                         boolean icons = operation == Wire.GET_TV_WITH_ICONS;
                         out.writeByte(Wire.ACCEPT);
@@ -292,14 +293,14 @@ final class TvServer implements AutoCloseable {
     }
 
     private void cast(Socket raw, SSLSocket tls, DataInputStream in, DataOutputStream out,
-                      boolean remote, boolean legacy) throws IOException {
+                      int remoteFlags, boolean legacy) throws IOException {
+        boolean remote = (remoteFlags & Wire.REMOTE_SWITCH_VIDEO) != 0;
+        boolean playbackControl = remote && (remoteFlags & Wire.REMOTE_PLAYBACK) != 0;
         Playback active;
         synchronized (this) {
-            active = running && playback == null ? new Playback(raw, out, remote, legacy, new AtomicInteger()) : null;
-            if (active != null) {
-                lastControl = 0;
-                playback = active;
-            }
+            active = running && playback == null
+                    ? new Playback(raw, out, remote, playbackControl, legacy, new AtomicInteger()) : null;
+            if (active != null) playback = active;
         }
         if (active == null) {
             reply(out, legacy ? Wire.REJECT : Wire.BUSY);
@@ -372,13 +373,17 @@ final class TvServer implements AutoCloseable {
         }
     }
 
+    boolean supportsPlaybackControl() {
+        Playback active = playback;
+        return active != null && active.playbackControl();
+    }
+
     boolean remote(int command) {
         Playback active = playback;
-        long now = SystemClock.elapsedRealtime();
-        if (active == null || !active.remote() || now - lastControl < REMOTE_INTERVAL_MS) return false;
+        if (active == null || !active.remote()
+                || (command == Wire.TOGGLE_PLAYBACK && !active.playbackControl())) return false;
         try {
             control.execute(() -> sendControl(active, command));
-            lastControl = now;
             return true;
         } catch (RejectedExecutionException ignored) { return false; }
     }

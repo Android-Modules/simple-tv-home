@@ -1,6 +1,7 @@
 package dev.dalong.tvhome;
 
 import android.accessibilityservice.AccessibilityService;
+import android.app.role.RoleManager;
 import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -26,6 +27,8 @@ public final class HomeService extends AccessibilityService {
     static final String SHOW_HOME = "dev.dalong.tvhome.SHOW_HOME";
     static final String STOCK_PACKAGE = "com.mitv.tvhome";
     static final String STOCK_MAIN = STOCK_PACKAGE + ".MainActivityUserMode";
+    private static final String FALLBACK_PACKAGE = "com.xiaomi.mitv.settings";
+    private static final String FALLBACK_MAIN = FALLBACK_PACKAGE + ".entry.FallbackHome";
     private static final String TAG = "SimpleTvHome";
     private static final long HOME_HOLD = Math.max(500, ViewConfiguration.getLongPressTimeout());
 
@@ -164,13 +167,21 @@ public final class HomeService extends AccessibilityService {
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
         if (event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-                || !TextUtils.equals(STOCK_PACKAGE, event.getPackageName())
-                || !TextUtils.equals(STOCK_MAIN, event.getClassName())) {
-            return;
-        }
-        if (SystemClock.uptimeMillis() - lastShow > 350) {
+                || SystemClock.uptimeMillis() - lastShow <= 350) return;
+        CharSequence packageName = event.getPackageName();
+        CharSequence className = event.getClassName();
+        if (TextUtils.equals(STOCK_PACKAGE, packageName) && TextUtils.equals(STOCK_MAIN, className)) {
             showHome("stock window");
+        } else if (TextUtils.equals(FALLBACK_PACKAGE, packageName) && TextUtils.equals(FALLBACK_MAIN, className)
+                && holdsHomeRole()) {
+            showHome("fallback window");
         }
+    }
+
+    private boolean holdsHomeRole() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false;
+        RoleManager roles = getSystemService(RoleManager.class);
+        return roles != null && roles.isRoleHeld(RoleManager.ROLE_HOME);
     }
 
     private void showHome(String cause) {

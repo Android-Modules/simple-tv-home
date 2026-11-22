@@ -85,7 +85,10 @@ public final class TvActivity extends Activity {
             return true;
         }
         if (key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER) {
-            if (up && playing) liveNote();
+            if (up && playing) {
+                if (receiver.supportsPlaybackControl()) receiver.remote(Wire.TOGGLE_PLAYBACK);
+                else liveNote();
+            }
             return true;
         }
         if (RemoteMenuKey.matches(key)) {
@@ -221,6 +224,7 @@ public final class TvActivity extends Activity {
 
     private void liveNote() {
         notice((remote ? "↑ 上一条   ↓ 下一条   ·   " : "")
+                + (receiver != null && receiver.supportsPlaybackControl() ? "确定键播放／暂停   ·   " : "")
                 + "菜单键切换画面   ·   返回键结束投屏", 4000);
     }
 

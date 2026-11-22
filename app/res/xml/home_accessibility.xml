@@ -5,4 +5,4 @@
     android:accessibilityFlags="flagRequestFilterKeyEvents"
     android:canRequestFilterKeyEvents="true"
     android:description="@string/home_service_description"
-    android:packageNames="com.mitv.tvhome" />
+    android:packageNames="com.mitv.tvhome,com.xiaomi.mitv.settings" />

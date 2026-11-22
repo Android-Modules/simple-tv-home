@@ -371,6 +371,8 @@ public final class TvReceiverService extends Service {
 
     boolean remote(int command) { return server != null && server.remote(command); }
 
+    boolean supportsPlaybackControl() { return server != null && server.supportsPlaybackControl(); }
+
     void pictureFillChanged(boolean enabled) {
         if (server != null) server.pictureFillChanged(enabled);
     }

@@ -66,4 +66,4 @@ APK 的最低要求为 Android 8.0（API 26）。本版本在小米电视 `MiTV-
 ./build.sh
 ```
 
-构建产物为 `build/TVHome-1.3.12.apk`。首次构建时，脚本会在 `.signing/` 生成本地签名密钥，后续构建会沿用该密钥。
+构建产物为 `build/TVHome-1.3.14.apk`。首次构建时，脚本会在 `.signing/` 生成本地签名密钥，后续构建会沿用该密钥。

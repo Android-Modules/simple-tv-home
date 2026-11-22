@@ -8,7 +8,7 @@ android_jar="$sdk_dir/platforms/${ANDROID_PLATFORM:-android-36}/android.jar"
 build_dir="$project_dir/build"
 signing_dir="$project_dir/.signing"
 dependency_dir="$build_dir/dependencies"
-version="1.3.12"
+version="1.3.14"
 target_apk="$build_dir/TVHome-$version.apk"
 
 if [[ -z "${JAVA_HOME:-}" && -x "$HOME/.local/share/mise/installs/java/17/bin/java" ]]; then
