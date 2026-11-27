@@ -5,7 +5,6 @@ import android.util.Log;
 
 import com.liuguang.cast.shared.DiscoveryPacket;
 import com.liuguang.cast.shared.LanIpv4;
-import com.liuguang.cast.shared.Wire;
 
 import java.io.IOException;
 import java.net.DatagramPacket;
@@ -20,10 +19,10 @@ final class TvDiscoveryResponder implements AutoCloseable {
 
     TvDiscoveryResponder(Context context) { this.context = context; }
 
-    synchronized void start(String pin) {
+    synchronized void start(String pin, int port) {
         if (closed || socket != null) return;
         try {
-            DatagramSocket listener = new DatagramSocket(Wire.PORT);
+            DatagramSocket listener = new DatagramSocket(port);
             socket = listener;
             new Thread(() -> respond(listener, pin), "tv-discovery").start();
         } catch (IOException | SecurityException e) {

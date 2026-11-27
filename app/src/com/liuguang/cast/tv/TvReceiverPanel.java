@@ -190,7 +190,7 @@ public final class TvReceiverPanel extends FrameLayout {
     private void buildPairing() {
         LinearLayout pairing = column(host);
         attachScroll(pages[PAIR], pairing, false);
-        add(pairing, text(host, "在手机流光投屏中扫码，或选择这台电视后输入投屏码。",
+        add(pairing, text(host, "在投屏列表中选择这台电视。扫码可以配对手机，使用文件和应用管理。",
                 compact ? 13 : 15, MUTED, false), 0);
         LinearLayout codeRow = row(host);
         int qrSize = d(compact ? 124 : 154);
@@ -237,6 +237,12 @@ public final class TvReceiverPanel extends FrameLayout {
         LinearLayout.LayoutParams second = new LinearLayout.LayoutParams(0, -2, 1);
         second.leftMargin = d(9);
         actions.addView(unpair, second);
+        TextView verification = action(host, "投屏验证", false);
+        verification.setId(View.generateViewId());
+        verification.setOnClickListener(view -> CastVerification.show(host));
+        LinearLayout.LayoutParams third = new LinearLayout.LayoutParams(0, -2, 1);
+        third.leftMargin = d(9);
+        actions.addView(verification, third);
         add(pairing, actions, 9);
         line(pairing, 11);
         buildOverlayAccess(pairing);
@@ -246,6 +252,10 @@ public final class TvReceiverPanel extends FrameLayout {
         refresh.setNextFocusRightId(unpair.getId());
         refresh.setNextFocusDownId(overlayAccess.getId());
         unpair.setNextFocusLeftId(refresh.getId());
+        unpair.setNextFocusRightId(verification.getId());
+        verification.setNextFocusLeftId(unpair.getId());
+        verification.setNextFocusUpId(tabs[PAIR].getId());
+        verification.setNextFocusDownId(overlayAccess.getId());
         unpair.setNextFocusUpId(tabs[PAIR].getId());
         unpair.setNextFocusDownId(overlayAccess.getId());
         overlayAccess.setNextFocusUpId(unpair.getId());
@@ -408,7 +418,7 @@ public final class TvReceiverPanel extends FrameLayout {
         }
         address.setText(ipv4 == null ? "未连接局域网" : ipv4);
         String value = code == null || ipv4 == null ? null
-                : Pairing.qr(ipv4, code.fingerprint() + code.qrSecret());
+                : Pairing.qr(ipv4, TvReceiverService.get().port(), code.fingerprint() + code.qrSecret());
         updateQr(value, qrNote);
     }
 

@@ -216,6 +216,7 @@ public final class TvReceiverService extends Service {
 
     String address() { return address; }
     TvServer.PairCode pairCode() { return pairCode; }
+    int port() { return server.port(); }
     String statusText() { return statusText; }
     boolean statusOk() { return statusOk; }
     String fileStatusText() { return fileStatusText; }
@@ -396,7 +397,7 @@ public final class TvReceiverService extends Service {
         // Some TV firmware requires distinct instance names across service types.
         service.setServiceName("JiandeskCast-" + fingerprint);
         service.setServiceType(Wire.SERVICE);
-        service.setPort(Wire.PORT);
+        service.setPort(server.port());
         service.setAttribute("id", fingerprint);
         service.setAttribute(Wire.SHORT_CODE_ATTRIBUTE, "1");
         service.setAttribute("name", TvDetails.name());

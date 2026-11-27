@@ -68,17 +68,23 @@ public final class Pairing {
         return value.toString();
     }
 
-    public record Offer(String host, String code) {}
+    public record Offer(String host, int port, String code) {}
 
-    public static String qr(String host, String code) { return QR_PREFIX + host + ":" + normalize(code); }
+    public static String qr(String host, int port, String code) {
+        String address = port == Wire.PORT ? host : host + ":" + port;
+        return QR_PREFIX + address + ":" + normalize(code);
+    }
 
     public static Offer readQr(String payload) {
-        if (payload == null || payload.length() > 40 || !payload.startsWith(QR_PREFIX)) return null;
-        int separator = payload.indexOf(':', QR_PREFIX.length());
-        if (separator == -1) return null;
-        String host = payload.substring(QR_PREFIX.length(), separator);
-        String code = payload.substring(separator + 1);
-        return ipv4(host) && valid(code) ? new Offer(host, code) : null;
+        if (payload == null || payload.length() > 43 || !payload.startsWith(QR_PREFIX)) return null;
+        String[] parts = payload.substring(QR_PREFIX.length()).split(":", -1);
+        if (parts.length < 2 || parts.length > 3 || !ipv4(parts[0])) return null;
+        String code = parts[parts.length - 1];
+        if (!valid(code)) return null;
+        if (parts.length == 2) return new Offer(parts[0], Wire.PORT, code);
+        if (!parts[1].matches("[0-9]{1,5}")) return null;
+        int port = Integer.parseInt(parts[1]);
+        return port > 0 && port <= 65535 ? new Offer(parts[0], port, code) : null;
     }
 
     public static boolean ipv4(String value) {

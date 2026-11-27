@@ -1,6 +1,7 @@
 package com.liuguang.cast.airplay;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.Dialog;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -28,12 +29,23 @@ import android.util.Log;
 import android.view.Surface;
 import android.view.WindowManager;
 
+import com.liuguang.cast.dlna.DlnaReceiver;
+import com.liuguang.cast.dlna.DlnaTransport;
+import com.liuguang.cast.dlna.DlnaVideoPlayer;
+import com.liuguang.cast.shared.LanIpv4;
+import com.liuguang.cast.tv.CastVerification;
+
 import java.io.File;
+import java.io.IOException;
 import java.lang.ref.WeakReference;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.URI;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 
 import io.github.jqssun.airplay.bridge.NativeBridge;
 import io.github.jqssun.airplay.bridge.RaopCallbackHandler;
@@ -45,6 +57,7 @@ public final class AirPlayReceiverService extends Service {
     private static final int WIDTH = 1920;
     private static final int HEIGHT = 1080;
     private static final int FPS = 60;
+    private static final int DLNA_PORT_OFFSET = 10;
     private static final long PIN_DISPLAY_MS = 60_000;
 
     private static AirPlayReceiverService current;
@@ -61,6 +74,22 @@ public final class AirPlayReceiverService extends Service {
         }
     }
 
+    public static void refreshVerification(Activity activity) {
+        AirPlayReceiverService service = current;
+        if (service == null || !service.foreground) {
+            launch(activity);
+            return;
+        }
+        service.dismissPin();
+        if (service.mirroring) service.finishPlayback();
+        service.control.post(() -> {
+            if (service.closing || service.requirePin == CastVerification.airPlayCodeRequired(service)) return;
+            service.stopServer();
+            service.video.endSession();
+            service.startServer(service.port);
+        });
+    }
+
     static AirPlayReceiverService current() {
         return current;
     }
@@ -74,10 +103,18 @@ public final class AirPlayReceiverService extends Service {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable closePin = this::dismissPin;
     private Dialog pinDialog;
+    private AlertDialog dlnaPrompt;
+    private long pendingDlnaSession;
+    private final Runnable expireDlnaPrompt = () -> rejectDlnaPrompt(pendingDlnaSession);
     private AirPlayPlaybackActivity player;
+    private Surface playbackSurface;
     private boolean mirroring;
     private int width = WIDTH;
     private int height = HEIGHT;
+    private int dlnaWidth = WIDTH;
+    private int dlnaHeight = HEIGHT;
+    private DlnaVideoPlayer dlnaVideo;
+    private DlnaTransport dlnaTransport;
     private boolean foreground;
 
     // The control thread owns the native handle and discovery registrations.
@@ -88,10 +125,13 @@ public final class AirPlayReceiverService extends Service {
     private WifiManager.MulticastLock multicast;
     private long handle;
     private int connections;
+    private int port;
+    private boolean requirePin;
     private String name;
     private volatile boolean closing;
     private volatile ReceiverCallbacks callbacks;
     private AirPlayVideoRenderer video;
+    private DlnaReceiver dlnaReceiver;
 
     @Override public void onCreate() {
         super.onCreate();
@@ -99,6 +139,53 @@ public final class AirPlayReceiverService extends Service {
         thread.start();
         control = new Handler(thread.getLooper());
         video = new AirPlayVideoRenderer(this);
+        dlnaTransport = new DlnaTransport(new DlnaTransport.Player() {
+            @Override public void open(long session, URI media, long positionMs, InetAddress peer) {
+                main.post(() -> {
+                    if (!dlnaTransport.isActive(session)) return;
+                    if (CastVerification.otherConfirmationRequired(AirPlayReceiverService.this)) {
+                        confirmDlna(session, media, positionMs, peer);
+                    } else {
+                        openDlnaPlayback(session, media, positionMs);
+                    }
+                });
+            }
+
+            @Override public void setPlaying(long session, boolean playing) {
+                main.post(() -> {
+                    if (isDlnaPlayback(session)) dlnaVideo.setPlaying(playing);
+                });
+            }
+
+            @Override public void seek(long session, long positionMs) {
+                main.post(() -> {
+                    if (isDlnaPlayback(session)) dlnaVideo.seek(positionMs);
+                });
+            }
+
+            @Override public void close(long session) {
+                main.post(() -> {
+                    if (pendingDlnaSession == session) dismissDlnaPrompt();
+                    if (isDlnaPlayback(session)) finishPlayback();
+                });
+            }
+        });
+        dlnaVideo = new DlnaVideoPlayer(main, new DlnaVideoPlayer.Listener() {
+            @Override public void onVideoSize(int width, int height) {
+                dlnaWidth = width;
+                dlnaHeight = height;
+                if (player != null) player.setVideoSize(width, height);
+            }
+
+            @Override public void onProgress(long session, DlnaTransport.State state, long positionMs, long durationMs) {
+                dlnaTransport.progress(session, state, positionMs, durationMs);
+            }
+
+            @Override public void onEnded(long session, boolean failed) {
+                dlnaTransport.ended(session, failed);
+                closePlaybackActivity();
+            }
+        });
         current = this;
     }
 
@@ -108,13 +195,16 @@ public final class AirPlayReceiverService extends Service {
                 Bundle profile = getPackageManager().getServiceInfo(
                         new ComponentName(this, AirPlayReceiverService.class), PackageManager.GET_META_DATA).metaData;
                 name = profile.getString("com.liuguang.cast.airplay.NAME");
-                int port = profile.getInt("com.liuguang.cast.airplay.PORT");
+                port = profile.getInt("com.liuguang.cast.airplay.PORT");
                 if (name == null || name.isEmpty() || port <= 0 || port > 65535) {
                     throw new IllegalArgumentException("Missing AirPlay service name or port");
                 }
                 promote();
                 foreground = true;
-                control.post(() -> startServer(port));
+                control.post(() -> {
+                    startServer(port);
+                    if (!closing && nsd != null) startDlna(port + DLNA_PORT_OFFSET);
+                });
             } catch (PackageManager.NameNotFoundException | RuntimeException error) {
                 Log.e(TAG, "AirPlay service could not start", error);
                 stopSelf(startId);
@@ -134,6 +224,7 @@ public final class AirPlayReceiverService extends Service {
         finishPlayback();
         control.post(() -> {
             try {
+                if (dlnaReceiver != null) dlnaReceiver.close();
                 stopServer();
             } finally {
                 video.close();
@@ -147,7 +238,7 @@ public final class AirPlayReceiverService extends Service {
         Notification.Builder notification;
         if (Build.VERSION.SDK_INT >= 26) {
             getSystemService(NotificationManager.class).createNotificationChannel(
-                    new NotificationChannel(CHANNEL, "Mac 投屏接收", NotificationManager.IMPORTANCE_LOW));
+                    new NotificationChannel(CHANNEL, "投屏接收", NotificationManager.IMPORTANCE_LOW));
             notification = new Notification.Builder(this, CHANNEL);
         } else {
             notification = new Notification.Builder(this);
@@ -155,9 +246,23 @@ public final class AirPlayReceiverService extends Service {
         startForeground(NOTIFICATION_ID, notification
                 .setSmallIcon(android.R.drawable.ic_media_play)
                 .setContentTitle(name)
-                .setContentText("等待 Mac 屏幕镜像")
+                .setContentText("等待投屏")
                 .setOngoing(true)
                 .build());
+    }
+
+    private void startDlna(int port) {
+        try {
+            dlnaReceiver = new DlnaReceiver(name, UUID.nameUUIDFromBytes(receiverAddress()), port,
+                    () -> {
+                        ArrayList<Inet4Address> addresses = new ArrayList<>();
+                        for (LanIpv4 link : LanIpv4.links(this)) addresses.add(link.address());
+                        return addresses;
+                    }, dlnaTransport);
+            Log.i(TAG, "DLNA receiver listening on " + dlnaReceiver.port());
+        } catch (IOException | RuntimeException error) {
+            Log.w(TAG, "Could not start DLNA receiver", error);
+        }
     }
 
     private void startServer(int port) {
@@ -171,7 +276,8 @@ public final class AirPlayReceiverService extends Service {
             ReceiverCallbacks events = new ReceiverCallbacks(port);
             callbacks = events;
             File key = new File(getFilesDir(), "airplay.pem");
-            handle = nativeBridge.nativeInit(events, receiverAddress(), name, key.getAbsolutePath(), false, true);
+            requirePin = CastVerification.airPlayCodeRequired(this);
+            handle = nativeBridge.nativeInit(events, receiverAddress(), name, key.getAbsolutePath(), false, requirePin);
             if (handle == 0) throw new IllegalStateException("AirPlay runtime failed to initialize");
 
             nativeBridge.nativeSetH265Enabled(handle, false);
@@ -301,7 +407,90 @@ public final class AirPlayReceiverService extends Service {
     private void openPlayback() {
         dismissPin();
         if (mirroring) return;
+        stopDlnaPlayback();
         mirroring = true;
+        if (player != null) {
+            player.setVideoSize(width, height);
+            video.setSurface(playbackSurface);
+        } else {
+            showPlaybackActivity();
+        }
+    }
+
+    private void confirmDlna(long session, URI media, long positionMs, InetAddress peer) {
+        if (pendingDlnaSession != 0) rejectDlnaPrompt(pendingDlnaSession);
+        boolean overlay = Settings.canDrawOverlays(this);
+        Activity activity = visibleHost();
+        if (closing || mirroring || (activity == null && !overlay)) {
+            dlnaTransport.ended(session, true);
+            return;
+        }
+        Context context = activity == null ? this : activity;
+        pendingDlnaSession = session;
+        dlnaPrompt = new AlertDialog.Builder(context)
+                .setTitle("允许视频投屏？")
+                .setMessage("来自同一局域网的设备 " + peer.getHostAddress())
+                .setNegativeButton("拒绝", (dialog, button) -> rejectDlnaPrompt(session))
+                .setPositiveButton("允许", (dialog, button) -> {
+                    dismissDlnaPrompt();
+                    openDlnaPlayback(session, media, positionMs);
+                })
+                .setOnCancelListener(dialog -> rejectDlnaPrompt(session))
+                .create();
+        if (activity == null) dlnaPrompt.getWindow().setType(
+                Build.VERSION.SDK_INT >= 26 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                        : WindowManager.LayoutParams.TYPE_PHONE);
+        try {
+            dlnaPrompt.show();
+            dlnaPrompt.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus();
+            main.postDelayed(expireDlnaPrompt, PIN_DISPLAY_MS);
+        } catch (WindowManager.BadTokenException | WindowManager.InvalidDisplayException | SecurityException error) {
+            rejectDlnaPrompt(session);
+            Log.w(TAG, "Could not show DLNA confirmation", error);
+        }
+    }
+
+    private void rejectDlnaPrompt(long session) {
+        if (session == 0 || pendingDlnaSession != session) return;
+        dismissDlnaPrompt();
+        dlnaTransport.ended(session, true);
+    }
+
+    private void dismissDlnaPrompt() {
+        main.removeCallbacks(expireDlnaPrompt);
+        pendingDlnaSession = 0;
+        if (dlnaPrompt == null) return;
+        dlnaPrompt.dismiss();
+        dlnaPrompt = null;
+    }
+
+    private boolean isDlnaPlayback(long session) {
+        return dlnaVideo.hasMedia() && dlnaVideo.session() == session;
+    }
+
+    private void openDlnaPlayback(long session, URI media, long positionMs) {
+        if (!dlnaTransport.isActive(session)) return;
+        if (closing || mirroring) {
+            dlnaTransport.ended(session, true);
+            return;
+        }
+        dismissPin();
+        dlnaWidth = WIDTH;
+        dlnaHeight = HEIGHT;
+        dlnaVideo.open(session, media, positionMs, playbackSurface);
+        if (!dlnaVideo.hasMedia()) return;
+        if (player != null) player.setVideoSize(dlnaWidth, dlnaHeight);
+        else showPlaybackActivity();
+    }
+
+    private void stopDlnaPlayback() {
+        rejectDlnaPrompt(pendingDlnaSession);
+        if (!dlnaVideo.hasMedia()) return;
+        dlnaTransport.ended(dlnaVideo.session(), false);
+        dlnaVideo.release();
+    }
+
+    private void showPlaybackActivity() {
         try {
             Intent intent = new Intent(this, AirPlayPlaybackActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
@@ -316,35 +505,58 @@ public final class AirPlayReceiverService extends Service {
     private void finishPlayback() {
         mirroring = false;
         dismissPin();
+        stopDlnaPlayback();
+        closePlaybackActivity();
+        width = WIDTH;
+        height = HEIGHT;
+    }
+
+    private void closePlaybackActivity() {
+        playbackSurface = null;
         if (player != null) {
             AirPlayPlaybackActivity activity = player;
             player = null;
             video.setSurface(null);
             activity.finish();
         }
-        width = WIDTH;
-        height = HEIGHT;
     }
 
     boolean attachPlayer(AirPlayPlaybackActivity activity) {
-        if (!mirroring || closing) return false;
+        if (closing || (!mirroring && !dlnaVideo.hasMedia())) return false;
         player = activity;
-        activity.setVideoSize(width, height);
+        activity.setVideoSize(mirroring ? width : dlnaWidth, mirroring ? height : dlnaHeight);
         return true;
     }
 
     void playerSurface(AirPlayPlaybackActivity activity, Surface surface) {
-        if (player == activity) video.setSurface(surface);
+        if (player != activity) return;
+        playbackSurface = surface;
+        if (mirroring) video.setSurface(surface);
+        else dlnaVideo.setSurface(surface);
     }
 
     void detachPlayer(AirPlayPlaybackActivity activity) {
         if (player != activity) return;
         video.setSurface(null);
+        playbackSurface = null;
         player = null;
+        stopDlnaPlayback();
+    }
+
+    boolean canToggleVideo(AirPlayPlaybackActivity activity) {
+        return player == activity && dlnaVideo.hasMedia();
+    }
+
+    void toggleVideo(AirPlayPlaybackActivity activity) {
+        if (canToggleVideo(activity)) dlnaVideo.setPlaying(!dlnaVideo.wantsToPlay());
     }
 
     void disconnect(AirPlayPlaybackActivity activity) {
         if (player != activity) return;
+        if (!mirroring) {
+            finishPlayback();
+            return;
+        }
         ReceiverCallbacks session = callbacks;
         finishPlayback();
         video.endSession();
@@ -389,7 +601,9 @@ public final class AirPlayReceiverService extends Service {
                 onMain(AirPlayReceiverService.this::openPlayback);
             } else {
                 video.endSession();
-                onMain(AirPlayReceiverService.this::finishPlayback);
+                onMain(() -> {
+                    if (mirroring) finishPlayback();
+                });
             }
         }
 
@@ -405,7 +619,7 @@ public final class AirPlayReceiverService extends Service {
             onMain(() -> {
                 width = newWidth;
                 height = newHeight;
-                if (player != null) player.setVideoSize(width, height);
+                if (mirroring && player != null) player.setVideoSize(width, height);
             });
         }
 

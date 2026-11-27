@@ -6,13 +6,15 @@ import java.io.IOException;
 
 /** Binary packets carried only inside an authenticated TLS connection. */
 public final class Wire {
-    public static final int PORT = 45454;
+    public static final int PORT = 45454, SECOND_RECEIVER_PORT = 45455;
     public static final String SERVICE = "_liuguangcast._tcp.";
     public static final String SHORT_CODE_ATTRIBUTE = "sc";
     public static final int MAGIC = 0x4c474331; // LGC1
     public static final int SESSION_MAGIC = 0x4c474332; // LGC2
     public static final int SHORT_PAIR_MAGIC = 0x4c474333; // LGC3
     public static final int REQUEST_PAIR_CODE_MAGIC = 0x4c474334; // LGC4
+    public static final int GUEST_MAGIC = 0x4c474335; // LGC5, casting only
+    public static final int CHECK_GUEST_CAST = 0, START_GUEST_CAST = 1;
     public static final int ACCEPT = 0, REJECT = 1, BUSY = 2, PAIR_LIMIT = 3;
     public static final int PAIR_RETRY_LATER = 4;
     public static final int PAIR_DEVICE = 1, START_CAST = 2, GET_TV = 3, SEND_FILE = 4;

@@ -5,6 +5,7 @@ import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
@@ -72,8 +73,18 @@ public final class AirPlayPlaybackActivity extends Activity implements SurfaceHo
         receiver.playerSurface(this, null);
     }
 
-    @Override public void onBackPressed() {
-        endPlayback();
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        int key = event.getKeyCode();
+        if (Build.VERSION.SDK_INT < 33 && key == KeyEvent.KEYCODE_BACK) {
+            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) endPlayback();
+            return true;
+        }
+        if ((key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER
+                || key == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) && receiver != null && receiver.canToggleVideo(this)) {
+            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) receiver.toggleVideo(this);
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     private void endPlayback() {

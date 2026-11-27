@@ -19,6 +19,7 @@ import java.io.EOFException;
 import java.io.File;
 import java.io.IOException;
 import java.net.InetAddress;
+import java.net.BindException;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -94,6 +95,8 @@ final class TvServer implements AutoCloseable {
                 r -> new Thread(r, name));
     }
 
+    int port() { return listener.getLocalPort(); }
+
     void start() { new Thread(this::serve, "tv-server").start(); }
 
     private void serve() {
@@ -101,8 +104,12 @@ final class TvServer implements AutoCloseable {
             TvIdentity identity = TvIdentity.load(context);
             if (!running) return;
             listener.setReuseAddress(true);
-            listener.bind(new InetSocketAddress(Wire.PORT));
-            discovery.start(identity.pin());
+            try {
+                listener.bind(new InetSocketAddress(Wire.PORT));
+            } catch (BindException occupied) {
+                listener.bind(new InetSocketAddress(Wire.SECOND_RECEIVER_PORT));
+            }
+            discovery.start(identity.pin(), port());
             synchronized (this) {
                 pin = identity.pin();
                 rotate("");
@@ -137,6 +144,24 @@ final class TvServer implements AutoCloseable {
                 DataInputStream in = new DataInputStream(new BufferedInputStream(tls.getInputStream(), 64 * 1024));
                 DataOutputStream out = new DataOutputStream(tls.getOutputStream());
                 int magic = in.readInt();
+                if (magic == Wire.GUEST_MAGIC) {
+                    int request = in.readUnsignedByte();
+                    int capabilities = request == Wire.START_GUEST_CAST ? in.readUnsignedByte() : 0;
+                    boolean local = LanIpv4.links(context).stream()
+                            .anyMatch(link -> link.contains(socket.getInetAddress()));
+                    if (!local || CastVerification.otherConfirmationRequired(context)) {
+                        reply(out, Wire.REJECT);
+                    } else if (request == Wire.CHECK_GUEST_CAST) {
+                        out.writeByte(Wire.ACCEPT);
+                        out.writeUTF(TvDetails.name());
+                        out.flush();
+                    } else if (request == Wire.START_GUEST_CAST) {
+                        cast(socket, tls, in, out, capabilities, false);
+                    } else {
+                        reply(out, Wire.REJECT);
+                    }
+                    return;
+                }
                 if (magic == Wire.REQUEST_PAIR_CODE_MAGIC) {
                     PairCode requested = reservePairPrompt(socket.getInetAddress());
                     reply(out, requested != null && events.showPairCode(requested) ? Wire.ACCEPT : Wire.REJECT);

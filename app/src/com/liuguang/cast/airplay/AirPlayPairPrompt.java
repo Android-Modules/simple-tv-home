@@ -39,7 +39,7 @@ final class AirPlayPairPrompt {
         TextView title = text(context, "投屏验证", 24, TEXT, true);
         title.setGravity(Gravity.CENTER);
         add(content, title, 0);
-        TextView instructions = text(context, name + " · 在 Mac 上输入投屏码", 15, MUTED, false);
+        TextView instructions = text(context, name + " · 在苹果设备上输入投屏码", 15, MUTED, false);
         instructions.setGravity(Gravity.CENTER);
         add(content, instructions, 10);
 
