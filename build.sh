@@ -76,8 +76,16 @@ done < <(find "$project_dir/app/src" "$work_dir/generated" -name '*.java' -print
 "$build_tools/d8" --release --lib "$android_jar" --min-api 26 \
     --output "$work_dir/dex" "$work_dir/classes.jar" "$zxing_jar" "$bcprov_jar"
 zip -q -j "$work_dir/unsigned.apk" "$work_dir/dex/"classes*.dex
-(cd -- "$work_dir" && zip -0 -qr "unsigned.apk" "lib")
+(cd -- "$work_dir" && zip -0 -Dqr "unsigned.apk" "lib")
 "$build_tools/zipalign" -f -P 16 4 "$work_dir/unsigned.apk" "$work_dir/aligned.apk"
+
+if [[ "${1:-}" == "--unsigned" ]]; then
+    mkdir -p "$build_dir/unsigned"
+    target_apk="$build_dir/unsigned/TVHome-$version-unsigned.apk"
+    mv "$work_dir/aligned.apk" "$target_apk"
+    printf '%s\n' "$target_apk"
+    exit 0
+fi
 
 # Keep the local signing key so later versions can update the installed app.
 if [[ ! -f "$signing_dir/tv-home.p12" ]]; then

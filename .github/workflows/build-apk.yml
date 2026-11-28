@@ -4,12 +4,24 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: Run that produced the unsigned APK
+        type: string
+      signature_block:
+        description: Public APK signing block from the local signer
+        type: string
+      signed_sha256:
+        description: SHA-256 of the APK signed on the Mac
+        type: string
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -29,12 +41,32 @@ jobs:
             sdkmanager 'platforms;android-36' 'build-tools;36.1.0'
           fi
 
-      - name: Build and verify APK
-        run: ./build.sh
+      - name: Build unsigned APK
+        if: ${{ ! inputs.build_run_id }}
+        run: ./build.sh --unsigned
 
-      - name: Upload APK
+      - name: Upload unsigned APK for local signing
+        if: ${{ ! inputs.build_run_id }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: build/TVHome-*.apk
+          path: build/unsigned/TVHome-*-unsigned.apk
+          archive: false
+          if-no-files-found: error
+
+      - name: Attach and verify public APK signature
+        if: inputs.build_run_id
+        id: sign
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APK_BUILD_RUN_ID: ${{ inputs.build_run_id }}
+          APK_SIGNATURE_BLOCK: ${{ inputs.signature_block }}
+          APK_SIGNED_SHA256: ${{ inputs.signed_sha256 }}
+        run: python3 tools/action-apk.py publish
+
+      - name: Upload signed APK
+        if: inputs.build_run_id
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ steps.sign.outputs.apk }}
           archive: false
           if-no-files-found: error

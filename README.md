@@ -68,3 +68,5 @@ APK 的最低要求为 Android 8.0（API 26）。本版本在小米电视 `MiTV-
 ```
 
 构建产物为 `build/TVHome-<版本号>.apk`，版本号来自 `app/AndroidManifest.xml`。首次构建时，脚本会在 `.signing/` 生成本地签名密钥，后续构建会沿用该密钥。
+
+GitHub Actions 在 `main` 上先生成待签名的 APK。构建成功后，在保存发布密钥的 Mac 上执行 `python3 tools/action-apk.py sign <构建运行 ID>`。这一命令在本地签名，并触发 Actions 发布可覆盖升级的 APK。发布私钥保存在 Mac 上。
