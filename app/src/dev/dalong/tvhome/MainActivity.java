@@ -18,8 +18,6 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
-import android.os.storage.StorageManager;
-import android.os.storage.StorageVolume;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -41,7 +39,6 @@ import com.liuguang.cast.tv.TvReceiverService;
 
 import java.text.Collator;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -57,6 +54,7 @@ public final class MainActivity extends Activity {
     private static final String[] PAGE_NAMES = {"我的", "信号源", "应用", "投屏"};
     private static final int APP_COLUMNS = 6;
     private static final int REQUEST_UNINSTALL_APP = 1;
+    private static final int REQUEST_DEFAULT_HOME = 2;
 
     private static final int BACKGROUND = 0xff191a1d;
     private static final int SIDEBAR = 0xff151619;
@@ -68,10 +66,6 @@ public final class MainActivity extends Activity {
     private static final int APP_FOCUS = 0xff78a9ff;
     private static final int MOVE_ACCENT = 0xff8ac6ff;
 
-    private static final String STOCK_PLAYER = "com.xiaomi.mitv.tvplayer";
-    private static final String TV_SETTINGS = "com.xiaomi.mitv.settings";
-    private static final String SMART_PANEL = "com.xiaomi.mitv.smartpanel";
-    private static final String SMART_HOME = "com.xiaomi.smarthome.tv";
     private static final String DEFAULT_HOME_PAGE = "default_home_page";
     private static MainActivity foreground;
 
@@ -87,8 +81,11 @@ public final class MainActivity extends Activity {
     private TextView title;
     private TextView sortMessage;
     private HomeStatus status;
+    private TvCapabilities tv;
+    private List<TvCapabilities.Source> sources;
     private Dialog menuDialog;
     private AlertDialog desktopSettings;
+    private AlertDialog startupPageSettings;
     private boolean systemPanelOpened;
     private int currentPage = -1;
     private int movingApp = -1;
@@ -104,6 +101,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedState) {
         super.onCreate(savedState);
+        tv = new TvCapabilities(this);
         setContentView(createLayout());
         int defaultPage = defaultHomePage();
         focusPage(savedState == null ? defaultPage : savedState.getInt("page", defaultPage));
@@ -147,6 +145,8 @@ public final class MainActivity extends Activity {
         foreground = this;
         HomeService.recordHomeVisibility(this, true);
         status.start();
+        refreshInputNavigation();
+        refreshDesktopSettings();
         refreshAppPage();
         TvReceiverService.launch(this);
         AirPlayReceiverService.launch(this);
@@ -171,12 +171,6 @@ public final class MainActivity extends Activity {
         status.close();
         TvReceiverService.detach(this);
         super.onDestroy();
-    }
-
-    static boolean routeMenuKey(KeyEvent event) {
-        MainActivity activity = foreground;
-        return activity != null && (activity.hasWindowFocus() || activity.isMenuShowing())
-                && activity.handleMenuKey(event);
     }
 
     static boolean isSystemPanelInFront() {
@@ -218,7 +212,7 @@ public final class MainActivity extends Activity {
             navigation[currentPage].requestFocus();
         } else if (currentPage != MINE) {
             navigation[MINE].requestFocus();
-        } else if (!isHomeIntent(getIntent()) && !HomeService.isConnected()) {
+        } else if (!DefaultHome.isSelected(this)) {
             finish();
         }
     }
@@ -277,8 +271,8 @@ public final class MainActivity extends Activity {
     }
 
     private boolean showSystemPanel() {
-        Intent panel = new Intent(SMART_PANEL + ".action.SHOW_PANEL")
-                .setClassName(SMART_PANEL, SMART_PANEL + ".SmartPanelService");
+        Intent panel = tv.smartPanel();
+        if (panel == null) return false;
         try {
             systemPanelOpened = startService(panel) != null;
             return systemPanelOpened;
@@ -299,17 +293,40 @@ public final class MainActivity extends Activity {
 
     private void showQuickMenu() {
         LinearLayout panel = menuPanel("快捷菜单");
-        View inputs = addMenuItem(panel, "信号源", IconView.Glyph.INPUT, () -> {
-            selectPage(INPUTS);
-            pageCards.get(0).requestFocus();
-        });
-        View control = addMenuItem(panel, "控制", IconView.Glyph.SETTINGS, this::openControl);
-        View smartHome = addMenuItem(panel, "米家", IconView.Glyph.SMART_HOME, this::openSmartHome);
-        inputs.setNextFocusDownId(control.getId());
-        control.setNextFocusUpId(inputs.getId());
-        control.setNextFocusDownId(smartHome.getId());
-        smartHome.setNextFocusUpId(control.getId());
-        showMenu(panel, inputs, null);
+        List<View> items = new ArrayList<>();
+        if (pageVisible(INPUTS)) {
+            items.add(addMenuItem(panel, "信号源", IconView.Glyph.INPUT, () -> {
+                focusPage(INPUTS);
+                focusPageEntry();
+            }));
+        }
+        Intent control = tv.controlPanel();
+        if (control != null) {
+            items.add(addMenuItem(panel, "控制", IconView.Glyph.SETTINGS, () -> {
+                try {
+                    sendBroadcast(control);
+                } catch (SecurityException error) {
+                    Toast.makeText(this, "无法打开电视控制面板", Toast.LENGTH_SHORT).show();
+                }
+            }));
+        } else {
+            Intent settings = tv.setting(Settings.ACTION_SETTINGS);
+            if (settings != null) {
+                items.add(addMenuItem(panel, "系统设置", IconView.Glyph.SETTINGS,
+                        () -> open(settings, "无法打开系统设置")));
+            }
+        }
+        Intent smartHome = tv.smartHome();
+        if (smartHome != null) {
+            items.add(addMenuItem(panel, "米家", IconView.Glyph.SMART_HOME,
+                    () -> open(smartHome, "电视上暂时无法打开米家")));
+        }
+        if (items.isEmpty()) {
+            showDesktopSettings();
+        } else {
+            connectVerticalFocus(items);
+            showMenu(panel, items.get(0), null);
+        }
     }
 
     private void showAppMenu() {
@@ -447,13 +464,7 @@ public final class MainActivity extends Activity {
             navigation[index] = item;
         }
 
-        for (int index = 0; index < navigation.length; index++) {
-            int up = Math.max(0, index - 1);
-            int down = Math.min(navigation.length - 1, index + 1);
-            navigation[index].setNextFocusUpId(navigation[up].getId());
-            navigation[index].setNextFocusDownId(navigation[down].getId());
-            navigation[index].setNextFocusLeftId(navigation[index].getId());
-        }
+        refreshInputNavigation();
 
         LinearLayout panel = vertical();
         panel.setPadding(dp(24), dp(34), dp(29), dp(21));
@@ -483,10 +494,38 @@ public final class MainActivity extends Activity {
 
     private int defaultHomePage() {
         int page = getPreferences(MODE_PRIVATE).getInt(DEFAULT_HOME_PAGE, MINE);
-        return page >= 0 && page < CAST ? page : MINE;
+        return page < CAST && pageVisible(page) ? page : MINE;
+    }
+
+    private boolean pageVisible(int page) {
+        return page >= 0 && page < navigation.length && navigation[page].getVisibility() == View.VISIBLE;
+    }
+
+    private void refreshInputNavigation() {
+        sources = tv.sources();
+        int inputVisibility = sources.isEmpty() && tv.mountedUsb() == null ? View.GONE : View.VISIBLE;
+        navigation[INPUTS].setVisibility(inputVisibility);
+        List<View> visible = new ArrayList<>();
+        for (NavItem item : navigation) {
+            if (item.getVisibility() == View.VISIBLE) {
+                item.setNextFocusLeftId(item.getId());
+                visible.add(item);
+            }
+        }
+        connectVerticalFocus(visible);
+        if (currentPage == INPUTS && !pageVisible(INPUTS)) focusPage(MINE);
+    }
+
+    private static void connectVerticalFocus(List<View> items) {
+        for (int index = 0; index < items.size(); index++) {
+            View item = items.get(index);
+            item.setNextFocusUpId(items.get(Math.max(0, index - 1)).getId());
+            item.setNextFocusDownId(items.get(Math.min(items.size() - 1, index + 1)).getId());
+        }
     }
 
     private void focusPage(int page) {
+        if (!pageVisible(page)) page = MINE;
         navigation[page].requestFocus();
         selectPage(page);
     }
@@ -558,33 +597,41 @@ public final class MainActivity extends Activity {
 
     private void buildMine() {
         LinearLayout topRow = addRow();
-        addCard(topRow, tile("个人中心", "小米账号与安全", IconView.Glyph.PERSON, 0xff405b91,
-                this::openAccount), true);
+        addSettingsCard(topRow, "个人中心", "小米账号与安全", IconView.Glyph.PERSON, 0xff405b91, tv.account());
         addCard(topRow, tile(getString(R.string.simple_cast_name), "手机投屏与接收文件",
                 IconView.Glyph.INPUT, 0xff2f657c, () -> focusPage(CAST)), true);
         addSection("系统管理");
         LinearLayout row = addRow();
-        addCard(row, tile("设置", "显示、声音与系统", IconView.Glyph.SETTINGS, 0xff405b91,
-                () -> openSettings(Settings.ACTION_SETTINGS)), true);
-        addCard(row, tile("网络", "Wi-Fi 和以太网", IconView.Glyph.WIFI, 0xff2f657c,
-                () -> openSettings(Settings.ACTION_WIFI_SETTINGS)), true);
-        addCard(row, tile("蓝牙", "遥控器与配件", IconView.Glyph.BLUETOOTH, 0xff514779,
-                () -> openSettings(Settings.ACTION_BLUETOOTH_SETTINGS)), true);
+        addSettingsCard(row, "设置", "显示、声音与系统", IconView.Glyph.SETTINGS, 0xff405b91,
+                tv.setting(Settings.ACTION_SETTINGS));
+        addSettingsCard(row, "网络", "Wi-Fi 和以太网", IconView.Glyph.WIFI, 0xff2f657c,
+                tv.setting(Settings.ACTION_WIFI_SETTINGS, Settings.ACTION_WIRELESS_SETTINGS));
+        addSettingsCard(row, "蓝牙", "遥控器与配件", IconView.Glyph.BLUETOOTH, 0xff514779,
+                tv.setting(Settings.ACTION_BLUETOOTH_SETTINGS));
         addCard(row, tile("天气城市", "设置状态栏的天气", IconView.Glyph.WEATHER, 0xff365d64,
                 status::chooseCity), true);
 
         LinearLayout shortcuts = addRow();
-        addCard(shortcuts, tile("最近任务", "切换或关闭应用", IconView.Glyph.RECENTS,
-                0xff256e67, this::openRecentTasks), true);
-        addCard(shortcuts, tile("应用管理", "查看和管理已安装应用", IconView.Glyph.MANAGE_APPS,
-                0xff805335, this::openAppManagement), true);
-        addCard(shortcuts, tile("桌面设置", "选择进入桌面时打开的页面", IconView.Glyph.DESKTOP_SETTINGS,
+        if (HomeService.supportsRecentTasks()) {
+            addCard(shortcuts, tile("最近任务", "切换或关闭应用", IconView.Glyph.RECENTS,
+                    0xff256e67, this::openRecentTasks), true);
+        }
+        addSettingsCard(shortcuts, "应用管理", "查看和管理已安装应用", IconView.Glyph.MANAGE_APPS,
+                0xff805335, tv.setting(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS, Settings.ACTION_APPLICATION_SETTINGS));
+        addCard(shortcuts, tile("桌面设置", "选择系统默认桌面与启动页", IconView.Glyph.DESKTOP_SETTINGS,
                 0xff4b598f, this::showDesktopSettings), true);
 
         connectMineRow(topRow, null, row);
         connectMineRow(row, topRow, shortcuts);
         connectMineRow(shortcuts, row, null);
         topRow.getChildAt(0).setNextFocusDownId(row.getChildAt(0).getId());
+    }
+
+    private void addSettingsCard(LinearLayout row, String name, String detail, IconView.Glyph glyph,
+            int accent, Intent intent) {
+        if (intent != null) {
+            addCard(row, tile(name, detail, glyph, accent, () -> open(intent, "无法打开" + name)), true);
+        }
     }
 
     private void connectMineRow(LinearLayout row, LinearLayout above, LinearLayout below) {
@@ -602,31 +649,19 @@ public final class MainActivity extends Activity {
     }
 
     private void buildInputs() {
-        LinearLayout hdmi = addRow();
-        for (int port = 1; port <= 3; port++) {
-            final int source = port + 22;
-            String name = "HDMI " + port;
-            addCard(hdmi, tile(name, "HDMI 输入", IconView.Glyph.HDMI, 0xff365a84,
-                    () -> openInput(name, "EXTSRC_PLAY", source)), true);
+        List<TvCapabilities.Source> available = new ArrayList<>(sources);
+        TvCapabilities.Source usb = tv.mountedUsb();
+        if (usb != null) available.add(usb);
+        if (available.isEmpty()) {
+            addSection("暂无可打开的信号源");
+            return;
         }
-        LinearLayout television = addRow();
-        addCard(television, tile("TV", "模拟电视", IconView.Glyph.TV, 0xff435479,
-                () -> openInput("TV", "ATV_PLAY", 1)), true);
-        addCard(television, tile("AV", "复合视频输入", IconView.Glyph.AV, 0xff704e65,
-                () -> openInput("AV", "EXTSRC_PLAY", 2)), true);
-        addCard(television, tile("DTMB", "地面数字电视", IconView.Glyph.DTMB, 0xff3f6358,
-                () -> openInput("DTMB", "DTMB_PLAY", 28)), true);
-        StorageManager storage = getSystemService(StorageManager.class);
-        if (storage != null) {
-            for (StorageVolume volume : storage.getStorageVolumes()) {
-                if (volume.isRemovable() && volume.getState().startsWith("mounted")) {
-                    addCard(addRow(), tile("USB", "打开外接存储", IconView.Glyph.USB, 0xff326b63,
-                            () -> open(new Intent("duokan.mediaexplorer.intent.action.BROWSE_WITH_PATH")
-                                    .setPackage("com.xiaomi.mitv.mediaexplorer").putExtra("from", "input"),
-                                    "无法打开 USB")), true);
-                    break;
-                }
-            }
+        LinearLayout row = null;
+        for (int index = 0; index < available.size(); index++) {
+            if (index % 3 == 0) row = addRow();
+            TvCapabilities.Source source = available.get(index);
+            addCard(row, tile(source.name, source.detail, source.icon, source.color,
+                    () -> open(source.intent, "无法打开 " + source.name)), true);
         }
         connectGrid(3);
     }
@@ -884,7 +919,7 @@ public final class MainActivity extends Activity {
                 continue;
             }
             String packageName = info.activityInfo.packageName;
-            if (getPackageName().equals(packageName) || HomeService.STOCK_PACKAGE.equals(packageName)
+            if (getPackageName().equals(packageName) || TvCapabilities.STOCK_HOME.equals(packageName)
                     || unique.containsKey(packageName)) {
                 continue;
             }
@@ -921,6 +956,7 @@ public final class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         TvReceiverService.activityResult(this, requestCode, resultCode);
         if (requestCode == REQUEST_UNINSTALL_APP) refreshAppPage();
+        if (requestCode == REQUEST_DEFAULT_HOME) refreshDesktopSettings();
     }
 
     private void refreshAppPage() {
@@ -957,79 +993,109 @@ public final class MainActivity extends Activity {
         return true;
     }
 
-    private void openSettings(String action) {
-        Intent intent = new Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        open(intent, "无法打开这项设置");
-    }
-
     private void openRecentTasks() {
         if (!HomeService.openRecentTasks()) {
             Toast.makeText(this, "此系统暂无法打开最近任务", Toast.LENGTH_SHORT).show();
         }
     }
 
-    private void openAppManagement() {
-        if (!tryOpen(new Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS))
-                && !tryOpen(new Intent(Settings.ACTION_APPLICATION_SETTINGS))) {
-            openSettings(Settings.ACTION_SETTINGS);
+    private void showDesktopSettings() {
+        if (desktopSettings != null && desktopSettings.isShowing()) return;
+        boolean selected = DefaultHome.isSelected(this);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("桌面设置")
+                .setMessage(desktopSettingsMessage(selected))
+                .setNeutralButton("打开时显示", (window, which) -> showStartupPageSettings())
+                .setNegativeButton("关闭", null)
+                .setPositiveButton(defaultHomeAction(selected), (window, which) -> changeDefaultHome())
+                .create();
+        desktopSettings = dialog;
+        dialog.setOnDismissListener(window -> {
+            if (desktopSettings == dialog) desktopSettings = null;
+        });
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).requestFocus();
+    }
+
+    private static String defaultHomeAction(boolean selected) {
+        return selected ? "切回系统桌面" : "设为默认桌面";
+    }
+
+    private String desktopSettingsMessage(boolean selected) {
+        String name = selected ? "简洁桌面" : "由电视系统管理";
+        String message = "系统默认桌面 · " + name + "\n打开简桌面时显示 · " + PAGE_NAMES[defaultHomePage()];
+        if (selected && TvCapabilities.needsXiaomiHomeRecovery()) {
+            message += tv.isStockHomeDisabled()
+                    ? "\n小米原厂桌面已停用。请在系统中启用后再切回。"
+                    : "\n切回时，在系统列表选择「桌面」。";
+            if (!HomeService.supportsRecentTasks()) {
+                message += "\n要用主页键回到简洁桌面，请在无障碍设置开启「简洁桌面快捷入口」。";
+            }
+        }
+        return message;
+    }
+
+    private void refreshDesktopSettings() {
+        if (desktopSettings != null && desktopSettings.isShowing()) {
+            boolean selected = DefaultHome.isSelected(this);
+            desktopSettings.setMessage(desktopSettingsMessage(selected));
+            desktopSettings.getButton(AlertDialog.BUTTON_POSITIVE).setText(defaultHomeAction(selected));
         }
     }
 
-    private void showDesktopSettings() {
-        desktopSettings = new AlertDialog.Builder(this)
-                .setTitle("默认首页")
-                .setSingleChoiceItems(Arrays.copyOf(PAGE_NAMES, CAST), defaultHomePage(), (dialog, page) -> {
+    @SuppressWarnings("deprecation")
+    private void changeDefaultHome() {
+        boolean selected = DefaultHome.isSelected(this);
+        if (selected && tv.isStockHomeDisabled()) {
+            Intent details = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", TvCapabilities.STOCK_HOME, null));
+            open(details, "请先通过电视系统设置启用小米原厂桌面");
+            return;
+        }
+        if (!selected) {
+            try {
+                Intent request = DefaultHome.requestIntent(this);
+                if (request != null) {
+                    startActivityForResult(request, REQUEST_DEFAULT_HOME);
+                    return;
+                }
+            } catch (ActivityNotFoundException | SecurityException error) {
+                // Use system settings when the role request has no accessible activity.
+            }
+        }
+        if (!tryOpen(new Intent(Settings.ACTION_HOME_SETTINGS))
+                && !tryOpen(new Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))) {
+            Toast.makeText(this, "这台电视未开放默认桌面设置", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void showStartupPageSettings() {
+        if (startupPageSettings != null && startupPageSettings.isShowing()) return;
+        List<Integer> pages = new ArrayList<>();
+        List<String> labels = new ArrayList<>();
+        for (int page = MINE; page < CAST; page++) {
+            if (pageVisible(page)) {
+                pages.add(page);
+                labels.add(PAGE_NAMES[page]);
+            }
+        }
+        startupPageSettings = new AlertDialog.Builder(this)
+                .setTitle("打开简桌面时显示")
+                .setSingleChoiceItems(labels.toArray(new String[0]), pages.indexOf(defaultHomePage()), (dialog, choice) -> {
+                    int page = pages.get(choice);
                     getPreferences(MODE_PRIVATE).edit().putInt(DEFAULT_HOME_PAGE, page).apply();
                     dialog.dismiss();
                     focusPage(page);
                 })
                 .setNegativeButton("取消", null)
                 .create();
-        desktopSettings.setOnDismissListener(dialog -> desktopSettings = null);
-        desktopSettings.show();
+        startupPageSettings.setOnDismissListener(dialog -> startupPageSettings = null);
+        startupPageSettings.show();
     }
 
     private void closeDesktopSettings() {
-        if (desktopSettings != null) {
-            desktopSettings.dismiss();
-        }
-    }
-
-    private Intent securitySettingsIntent() {
-        return new Intent(TV_SETTINGS + ".SECURITY_SETTINGS")
-                .setPackage(TV_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-    }
-
-    private void openAccount() {
-        if (!tryOpen(securitySettingsIntent()) && !tryOpen(new Intent(Settings.ACTION_SYNC_SETTINGS))) {
-            openSettings(Settings.ACTION_SETTINGS);
-        }
-    }
-
-    private void openControl() {
-        sendBroadcast(new Intent("com.xiaomi.intent.action.show.globalsetting")
-                .setClassName(TV_SETTINGS, TV_SETTINGS + ".SettingsBroadcastReceiver"));
-    }
-
-    private void openSmartHome() {
-        Intent controlPage = new Intent(SMART_HOME + ".action.CONTROL_PAGE").setPackage(SMART_HOME);
-        if (tryOpen(controlPage)) {
-            return;
-        }
-        PackageManager packages = getPackageManager();
-        Intent launch = packages.getLeanbackLaunchIntentForPackage(SMART_HOME);
-        if (launch == null) {
-            launch = packages.getLaunchIntentForPackage(SMART_HOME);
-        }
-        if (launch == null || !tryOpen(launch)) {
-            Toast.makeText(this, "电视上暂时无法打开米家", Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    private void openInput(String name, String action, int source) {
-        open(new Intent(STOCK_PLAYER + "." + action)
-                .setPackage(STOCK_PLAYER)
-                .putExtra("input", source), "无法打开 " + name);
+        if (desktopSettings != null) desktopSettings.dismiss();
+        if (startupPageSettings != null) startupPageSettings.dismiss();
     }
 
     private void open(Intent intent, String errorMessage) {
