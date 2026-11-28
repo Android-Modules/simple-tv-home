@@ -1,6 +1,7 @@
 package dev.dalong.tvhome;
 
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.role.RoleManager;
 import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
@@ -8,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -30,6 +32,8 @@ public final class HomeService extends AccessibilityService {
     private static final String FALLBACK_PACKAGE = "com.xiaomi.mitv.settings";
     private static final String FALLBACK_MAIN = FALLBACK_PACKAGE + ".entry.FallbackHome";
     private static final String TAG = "SimpleTvHome";
+    private static final String SERVICE_STATE = "home-service";
+    private static final String VISIBLE_INSTALL = "visible_install";
     private static final long HOME_HOLD = Math.max(500, ViewConfiguration.getLongPressTimeout());
 
     private static HomeService connected;
@@ -64,8 +68,16 @@ public final class HomeService extends AccessibilityService {
         return connected != null && connected.showSystemRecents();
     }
 
+    static void recordHomeVisibility(Context context, boolean visible) {
+        if (!usesSystemHome()) return;
+        SharedPreferences.Editor state = context.getSharedPreferences(SERVICE_STATE, MODE_PRIVATE).edit();
+        if (visible) state.putLong(VISIBLE_INSTALL, installedAt(context)).apply();
+        else state.remove(VISIBLE_INSTALL).apply();
+    }
+
     @Override
     protected void onServiceConnected() {
+        configureKeyFiltering();
         connected = this;
         if (!screenReceiverRegistered) {
             IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_OFF);
@@ -77,13 +89,48 @@ public final class HomeService extends AccessibilityService {
             }
             screenReceiverRegistered = true;
         }
-        SharedPreferences bootState = getSharedPreferences("home-service", MODE_PRIVATE);
+        SharedPreferences bootState = getSharedPreferences(SERVICE_STATE, MODE_PRIVATE);
         int bootCount = Settings.Global.getInt(getContentResolver(), Settings.Global.BOOT_COUNT, -1);
         if (bootCount >= 0 && bootCount != bootState.getInt("boot_count", -1)) {
             bootState.edit().putInt("boot_count", bootCount).apply();
             handler.postDelayed(() -> showHome("boot"), 1200);
+        } else if (usesSystemHome()) {
+            restoreAfterUpdate(bootState);
         }
         Log.i(TAG, "Home service connected");
+    }
+
+    private void configureKeyFiltering() {
+        // This Mi TV firmware repeats D-pad presses if an accessibility service filters keys.
+        // Its system Home handler works with the launcher-window callback below.
+        if (usesSystemHome()) return;
+        AccessibilityServiceInfo info = getServiceInfo();
+        if (info != null) {
+            info.flags |= AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS;
+            setServiceInfo(info);
+        }
+    }
+
+    private static boolean usesSystemHome() {
+        return "xiaomi".equalsIgnoreCase(Build.MANUFACTURER) && "freeguy".equalsIgnoreCase(Build.DEVICE);
+    }
+
+    private static long installedAt(Context context) {
+        try {
+            return context.getPackageManager().getPackageInfo(context.getPackageName(), 0).lastUpdateTime;
+        } catch (PackageManager.NameNotFoundException ignored) {
+            return 0;
+        }
+    }
+
+    private void restoreAfterUpdate(SharedPreferences state) {
+        long previous = state.getLong(VISIBLE_INSTALL, 0);
+        if (previous == 0) return;
+        long current = installedAt(this);
+        if (previous == current && MainActivity.isInForeground()) return;
+        state.edit().remove(VISIBLE_INSTALL).apply();
+        // The updater can kill the visible launcher before its pause callback.
+        if (current > previous && holdsHomeRole()) showHome("launcher update");
     }
 
     @Override

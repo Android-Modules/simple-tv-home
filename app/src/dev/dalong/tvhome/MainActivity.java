@@ -47,6 +47,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 
 public final class MainActivity extends Activity {
     private static final int MINE = 0;
@@ -144,7 +145,9 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         foreground = this;
+        HomeService.recordHomeVisibility(this, true);
         status.start();
+        refreshAppPage();
         TvReceiverService.launch(this);
         AirPlayReceiverService.launch(this);
     }
@@ -153,6 +156,7 @@ public final class MainActivity extends Activity {
     protected void onPause() {
         if (foreground == this) {
             foreground = null;
+            HomeService.recordHomeVisibility(this, false);
         }
         systemPanelOpened = false;
         status.stop();
@@ -178,6 +182,10 @@ public final class MainActivity extends Activity {
     static boolean isSystemPanelInFront() {
         MainActivity activity = foreground;
         return activity != null && activity.systemPanelOpened && !activity.hasWindowFocus();
+    }
+
+    static boolean isInForeground() {
+        return foreground != null;
     }
 
     @Override
@@ -912,7 +920,11 @@ public final class MainActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         TvReceiverService.activityResult(this, requestCode, resultCode);
-        if (requestCode != REQUEST_UNINSTALL_APP || currentPage != APPS) {
+        if (requestCode == REQUEST_UNINSTALL_APP) refreshAppPage();
+    }
+
+    private void refreshAppPage() {
+        if (currentPage != APPS || sorting) {
             return;
         }
         List<InstalledApp> apps = installedApps();
@@ -920,7 +932,6 @@ public final class MainActivity extends Activity {
             return;
         }
         int index = focusedApp();
-        leaveSort(false);
         clearPageContent();
         buildApps(apps);
         updatePageEntry();
@@ -936,7 +947,10 @@ public final class MainActivity extends Activity {
             return false;
         }
         for (int index = 0; index < apps.size(); index++) {
-            if (!apps.get(index).component.equals(appOrder.get(index).component)) {
+            InstalledApp incoming = apps.get(index), current = appOrder.get(index);
+            if (!incoming.component.equals(current.component) || !incoming.label.equals(current.label)
+                    || !Objects.equals(incoming.info.activityInfo.applicationInfo.sourceDir,
+                            current.info.activityInfo.applicationInfo.sourceDir)) {
                 return false;
             }
         }

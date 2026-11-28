@@ -8,7 +8,14 @@ android_jar="$sdk_dir/platforms/${ANDROID_PLATFORM:-android-36}/android.jar"
 build_dir="$project_dir/build"
 signing_dir="$project_dir/.signing"
 dependency_dir="$build_dir/dependencies"
-version="1.3.17"
+version="$(python3 - "$project_dir/app/AndroidManifest.xml" <<'PY'
+import sys
+from xml.etree import ElementTree
+
+manifest = ElementTree.parse(sys.argv[1]).getroot()
+print(manifest.attrib["{http://schemas.android.com/apk/res/android}versionName"])
+PY
+)"
 target_apk="$build_dir/TVHome-$version.apk"
 
 if [[ -z "${JAVA_HOME:-}" && -x "$HOME/.local/share/mise/installs/java/17/bin/java" ]]; then

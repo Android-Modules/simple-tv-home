@@ -6,6 +6,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.net.nsd.NsdManager;
@@ -88,16 +89,17 @@ public final class TvReceiverService extends Service {
         }
     }
 
-    public static void launch(Activity activity) {
-        visibleHost = new WeakReference<>(activity);
+    public static void launch(Context context) {
+        Activity activity = context instanceof Activity host ? host : null;
+        if (activity != null) visibleHost = new WeakReference<>(activity);
         TvReceiverService receiver = instance;
         if (receiver != null && receiver.foreground) {
             receiver.startServer();
-            receiver.resumeInstaller(activity);
+            if (isVisibleHost(activity)) receiver.resumeInstaller(activity);
             return;
         }
         try {
-            activity.startForegroundService(new Intent(activity, TvReceiverService.class));
+            context.startForegroundService(new Intent(context, TvReceiverService.class));
         } catch (IllegalStateException | SecurityException e) {
             Log.w(TAG, "Could not start receiver service", e);
         }
@@ -134,11 +136,17 @@ public final class TvReceiverService extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (!foreground) {
-            Notification notice = receiverNotification();
-            if (Build.VERSION.SDK_INT >= 29) {
-                startForeground(NOTIFICATION_ID, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
-            } else {
-                startForeground(NOTIFICATION_ID, notice);
+            try {
+                Notification notice = receiverNotification();
+                if (Build.VERSION.SDK_INT >= 29) {
+                    startForeground(NOTIFICATION_ID, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+                } else {
+                    startForeground(NOTIFICATION_ID, notice);
+                }
+            } catch (IllegalStateException | SecurityException e) {
+                Log.w(TAG, "Receiver could not enter foreground", e);
+                stopSelf(startId);
+                return START_NOT_STICKY;
             }
             foreground = true;
             checkNetwork.run();
